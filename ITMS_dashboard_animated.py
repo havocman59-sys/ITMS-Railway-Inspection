@@ -353,8 +353,7 @@ ROLES = ["Administrator", "Inspector", "Maintenance"]
 
 def hash_password(password, salt_hex=None):
     salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(
-        "utf-8"), salt, PASSWORD_ITERATIONS)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS)
     return digest.hex(), salt.hex()
 
 
@@ -366,23 +365,6 @@ def verify_password(password, salt_hex, expected_hash):
 def user_count():
     with get_db_connection() as connection:
         return connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-
-
-def administrator_count():
-    with get_db_connection() as connection:
-        return connection.execute(
-            "SELECT COUNT(*) FROM users WHERE role = 'Administrator' AND active = 1"
-        ).fetchone()[0]
-
-
-def configured_admin_setup_token():
-    """Read the one-time bootstrap token from Streamlit secrets or an environment variable."""
-    token = os.environ.get("ITMS_ADMIN_SETUP_TOKEN", "").strip()
-    try:
-        token = str(st.secrets.get("ITMS_ADMIN_SETUP_TOKEN", token)).strip()
-    except Exception:
-        pass
-    return token
 
 
 def authenticate_user(username, password):
@@ -410,8 +392,7 @@ def create_user(username, password, role):
     with get_db_connection() as connection:
         connection.execute(
             "INSERT INTO users (username, password_hash, salt, role, active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-            (username, password_hash, salt, role,
-             datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            (username, password_hash, salt, role, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         )
         connection.commit()
 
@@ -423,65 +404,22 @@ def list_users():
         ).fetchall()]
 
 
-def reset_or_create_admin_credentials(username, password):
-    """Reset the existing administrator login, or create one if none exists."""
-    username = username.strip()
-    if len(username) < 3:
-        raise ValueError("Username must contain at least 3 characters.")
-    if len(password) < 12:
-        raise ValueError("Password must contain at least 12 characters.")
-
-    password_hash, salt = hash_password(password)
-    with get_db_connection() as connection:
-        admin = connection.execute(
-            "SELECT id FROM users WHERE role = 'Administrator' ORDER BY id LIMIT 1"
-        ).fetchone()
-
-        if admin:
-            connection.execute(
-                """UPDATE users
-                   SET username = ?, password_hash = ?, salt = ?, active = 1
-                   WHERE id = ?""",
-                (username, password_hash, salt, admin["id"])
-            )
-        else:
-            connection.execute(
-                """INSERT INTO users
-                   (username, password_hash, salt, role, active, created_at)
-                   VALUES (?, ?, ?, 'Administrator', 1, ?)""",
-                (username, password_hash, salt,
-                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-            )
-        connection.commit()
-
-
 def set_user_active(user_id, active):
     with get_db_connection() as connection:
-        connection.execute(
-            "UPDATE users SET active = ? WHERE id = ?", (int(bool(active)), int(user_id)))
+        connection.execute("UPDATE users SET active = ? WHERE id = ?", (int(bool(active)), int(user_id)))
         connection.commit()
 
 
 def render_auth_gate():
-    st.markdown('<div class="main-title">Railway Control Centre</div>',
-                unsafe_allow_html=True)
+    st.markdown('<div class="main-title">Railway Control Centre</div>', unsafe_allow_html=True)
     st.caption("ITMS secure access")
-
-    total_users = user_count()
-    active_admins = administrator_count()
-
-    # Initial bootstrap: only possible before any account has been created.
-    if total_users == 0:
-        st.info(
-            "First-time setup: create the initial Administrator account. "
-            "Use a strong password and store the credentials securely.")
+    if user_count() == 0:
+        st.info("First-time setup: create the initial Administrator account. Store its credentials securely.")
         with st.form("initial_admin_setup"):
-            username = st.text_input("Administrator username", key="initial_admin_username")
-            password = st.text_input(
-                "Password (minimum 12 characters)", type="password", key="initial_admin_password")
-            confirm = st.text_input("Confirm password", type="password", key="initial_admin_confirm")
-            submitted = st.form_submit_button(
-                "Create administrator", width="stretch")
+            username = st.text_input("Administrator username")
+            password = st.text_input("Password (minimum 12 characters)", type="password")
+            confirm = st.text_input("Confirm password", type="password")
+            submitted = st.form_submit_button("Create administrator", width="stretch")
         if submitted:
             if password != confirm:
                 st.error("Passwords do not match.")
@@ -490,114 +428,11 @@ def render_auth_gate():
                     create_user(username, password, "Administrator")
                     st.success("Administrator account created. Sign in below.")
                     st.rerun()
-                except sqlite3.IntegrityError:
-                    st.error("That username already exists. Choose another username.")
                 except Exception as exc:
                     st.error(f"Could not create administrator: {exc}")
-
-    # Recovery/bootstrap for an existing database that has users but no active admin.
-    # Requires a private deployment secret; it is never exposed in the UI.
-    elif active_admins == 0:
-        setup_token = configured_admin_setup_token()
-        st.warning(
-            "No active Administrator account is available. An authorised owner can "
-            "create the first Administrator using the private setup token configured "
-            "in the deployment settings.")
-        if setup_token:
-            with st.form("admin_recovery_setup"):
-                st.markdown("**Administrator account recovery**")
-                recovery_token = st.text_input("Administrator setup token", type="password")
-                username = st.text_input("New Administrator username", key="recovery_admin_username")
-                password = st.text_input(
-                    "New password (minimum 12 characters)", type="password", key="recovery_admin_password")
-                confirm = st.text_input(
-                    "Confirm new password", type="password", key="recovery_admin_confirm")
-                submitted = st.form_submit_button(
-                    "Create Administrator account", width="stretch")
-            if submitted:
-                if not hmac.compare_digest(recovery_token, setup_token):
-                    st.error("Invalid administrator setup token.")
-                elif password != confirm:
-                    st.error("Passwords do not match.")
-                else:
-                    try:
-                        # Re-check inside the submission path before granting the role.
-                        if administrator_count() > 0:
-                            st.error("An active Administrator already exists. Sign in and use User Management.")
-                        else:
-                            create_user(username, password, "Administrator")
-                            st.success("Administrator account created. Sign in below.")
-                            st.rerun()
-                    except sqlite3.IntegrityError:
-                        st.error("That username already exists. Choose another username.")
-                    except Exception as exc:
-                        st.error(f"Could not create Administrator: {exc}")
-        else:
-            st.error(
-                "Administrator recovery is locked because ITMS_ADMIN_SETUP_TOKEN is not configured. "
-                "The application owner must add this secret in Streamlit Cloud or set it as an "
-                "environment variable, then reload the app.")
-
-    # Owner-authorised recovery remains available even when an active admin exists.
-    setup_token = configured_admin_setup_token()
-    with st.expander("Forgot username or password? Administrator recovery", expanded=False):
-        if not setup_token:
-            st.warning(
-                "Recovery is not enabled yet. The app owner must add "
-                "ITMS_ADMIN_SETUP_TOKEN in Streamlit Cloud → App → Settings → Secrets."
-            )
-        else:
-            st.caption(
-                "Use the private setup token configured by the app owner. "
-                "This resets the login for the first Administrator account; "
-                "inspection records and other user accounts are not deleted."
-            )
-            with st.form("admin_owner_recovery"):
-                recovery_token = st.text_input(
-                    "Administrator setup token", type="password",
-                    key="owner_recovery_token"
-                )
-                recovery_username = st.text_input(
-                    "New Administrator username", key="owner_recovery_username"
-                )
-                recovery_password = st.text_input(
-                    "New password (minimum 12 characters)", type="password",
-                    key="owner_recovery_password"
-                )
-                recovery_confirm = st.text_input(
-                    "Confirm new password", type="password",
-                    key="owner_recovery_confirm"
-                )
-                recovery_submitted = st.form_submit_button(
-                    "Reset Administrator login", width="stretch"
-                )
-            if recovery_submitted:
-                if not hmac.compare_digest(recovery_token, setup_token):
-                    st.error("Invalid administrator setup token.")
-                elif recovery_password != recovery_confirm:
-                    st.error("Passwords do not match.")
-                else:
-                    try:
-                        reset_or_create_admin_credentials(
-                            recovery_username, recovery_password
-                        )
-                        st.success(
-                            "Administrator login reset. Sign in using the new username and password."
-                        )
-                        st.rerun()
-                    except sqlite3.IntegrityError:
-                        st.error(
-                            "That username is already used by another account. "
-                            "Choose a different username."
-                        )
-                    except Exception as exc:
-                        st.error(f"Could not reset Administrator login: {exc}")
-
     with st.form("itms_login_form"):
-        st.markdown("**Sign in to ITMS**")
         username = st.text_input("Username", key="login_username")
-        password = st.text_input(
-            "Password", type="password", key="login_password")
+        password = st.text_input("Password", type="password", key="login_password")
         submitted = st.form_submit_button("Sign in", width="stretch")
     if submitted:
         user = authenticate_user(username, password)
@@ -608,6 +443,7 @@ def render_auth_gate():
             st.error("Invalid username/password or account disabled.")
 
 
+
 # ============================================================
 # STYLING
 # ============================================================
@@ -616,27 +452,50 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 :root { --bg:#07101d; --panel:#0b1726; --panel2:#0e1c2e; --line:#203247; --muted:#8497ad; --text:#e8eef7; --blue:#2e8bff; --green:#42d98b; }
 html, body, [class*="css"] { font-family:'Inter',sans-serif; }
-/* Keep Streamlit's header available so the sidebar can always be reopened.
-   Hide only the unrelated toolbar/deploy decorations. */
+/* Keep Streamlit's header available so the collapsed sidebar can be reopened. */
 header[data-testid="stHeader"] {
-    display:flex !important;
-    visibility:visible !important;
-    height:2.8rem !important;
-    background:#060d18 !important;
-    z-index:1000 !important;
+    display: flex !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    height: 3rem !important;
+    min-height: 3rem !important;
+    background: #060d18 !important;
+    position: relative !important;
+    z-index: 999999 !important;
+    pointer-events: auto !important;
 }
-header[data-testid="stHeader"] button,
+
+/* Sidebar expand/collapse controls (selectors vary between Streamlit versions). */
 [data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapseButton"] {
-    display:flex !important;
-    visibility:visible !important;
-    opacity:1 !important;
-    pointer-events:auto !important;
+[data-testid="stSidebarCollapsedControl"] button,
+button[data-testid="stSidebarCollapsedControl"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarCollapseButton"] button,
+button[data-testid="stSidebarCollapseButton"] {
+    display: flex !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    position: relative !important;
+    z-index: 999999 !important;
+    color: #ffffff !important;
 }
+
+[data-testid="stSidebarCollapsedControl"] svg,
+[data-testid="stSidebarCollapseButton"] svg,
+header[data-testid="stHeader"] button svg {
+    visibility: visible !important;
+    opacity: 1 !important;
+    color: #ffffff !important;
+    fill: #ffffff !important;
+}
+
+/* Hide only non-essential Streamlit chrome; do not hide the header or sidebar toggle. */
 [data-testid="stToolbar"], [data-testid="stDecoration"],
 [data-testid="stStatusWidget"], .stDeployButton, #MainMenu {
-    display:none !important;
+    display: none !important;
 }
+[data-testid="stAppViewContainer"] { overflow: visible !important; }
 [data-testid="stAppViewContainer"] > .main { padding-top:0 !important; }
 [data-testid="stAppViewContainer"] > .main .block-container { padding-top:.55rem !important; }
 .stApp { background:#060d18; color:var(--text); }
@@ -759,6 +618,7 @@ def load_model():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(f"Model weights not found: {MODEL_PATH}")
     return YOLO(str(MODEL_PATH))
+
 
 try:
     model = load_model()
@@ -1186,8 +1046,7 @@ with st.sidebar:
     allowed_pages = role_pages.get(current_user["role"], {"Dashboard"})
     nav = {label: target for label, target in all_nav.items()
            if target in allowed_pages}
-    page = nav[st.radio("WORKSPACE", list(nav.keys()),
-                        key="main_workspace_navigation")]
+    page = nav[st.radio("WORKSPACE", list(nav.keys()), key="main_workspace_navigation")]
 
     st.divider()
     if current_user["role"] in ("Administrator", "Inspector"):
@@ -1214,8 +1073,7 @@ with st.sidebar:
     else:
         camera_connection = st.selectbox(
             "Camera connection type",
-            ["Local USB / built-in camera",
-                "External IP camera (RTSP)", "Video file (simulation)"],
+            ["Local USB / built-in camera", "External IP camera (RTSP)", "Video file (simulation)"],
             key="itms_camera_connection_type",
         )
         video_upload = None
@@ -1230,19 +1088,16 @@ with st.sidebar:
             camera_index = 0
             rtsp_url = ""
             if video_upload is not None:
-                st.caption(
-                    f"Video selected: {video_upload.name} · {video_upload.size / (1024 * 1024):.1f} MB")
+                st.caption(f"Video selected: {video_upload.name} · {video_upload.size / (1024 * 1024):.1f} MB")
             else:
-                st.caption(
-                    "Upload a railway video to test live-style frame processing without camera hardware.")
+                st.caption("Upload a railway video to test live-style frame processing without camera hardware.")
         elif camera_connection == "Local USB / built-in camera":
             camera_index = st.number_input(
                 "Camera device index", min_value=0, max_value=10, value=0, step=1,
                 key="itms_local_camera_index",
             )
             rtsp_url = ""
-            st.caption(
-                "For a camera physically connected to the computer running Streamlit.")
+            st.caption("For a camera physically connected to the computer running Streamlit.")
         else:
             rtsp_url = st.text_input(
                 "Camera RTSP URL",
@@ -1285,8 +1140,7 @@ with st.sidebar:
                   or current_user["role"] == "Maintenance")
     )
     if current_user["role"] == "Maintenance":
-        st.caption(
-            "Inspection execution is restricted to Inspectors and Administrators.")
+        st.caption("Inspection execution is restricted to Inspectors and Administrators.")
     reset_button = st.button("↻ Reset session", width="stretch")
 
     st.divider()
@@ -1376,8 +1230,7 @@ if start_button:
                 camera_description = "External RTSP camera"
             elif camera_connection == "Video file (simulation)":
                 if video_upload is None:
-                    st.error(
-                        "Upload a railway video before starting the simulation.")
+                    st.error("Upload a railway video before starting the simulation.")
                     camera = None
                 else:
                     suffix = Path(video_upload.name).suffix or ".mp4"
@@ -1614,17 +1467,13 @@ if page == "User Management":
     st.caption("Create named accounts and assign least-privilege roles. Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes.")
     with st.form("create_itms_user_form"):
         new_username = st.text_input("Username", key="new_user_username")
-        new_password = st.text_input(
-            "Password (minimum 12 characters)", type="password", key="new_user_password")
-        new_role = st.selectbox(
-            "Role", ["Inspector", "Maintenance", "Administrator"], key="new_user_role")
-        create_submitted = st.form_submit_button(
-            "Create user", width="stretch")
+        new_password = st.text_input("Password (minimum 12 characters)", type="password", key="new_user_password")
+        new_role = st.selectbox("Role", ["Inspector", "Maintenance", "Administrator"], key="new_user_role")
+        create_submitted = st.form_submit_button("Create user", width="stretch")
     if create_submitted:
         try:
             create_user(new_username, new_password, new_role)
-            st.success(
-                f"User '{new_username.strip()}' created with role {new_role}.")
+            st.success(f"User '{new_username.strip()}' created with role {new_role}.")
             st.rerun()
         except sqlite3.IntegrityError:
             st.error("That username already exists.")
@@ -1633,19 +1482,15 @@ if page == "User Management":
 
     users_df = pd.DataFrame(list_users())
     if not users_df.empty:
-        st.dataframe(users_df.drop(
-            columns=["id"]), width="stretch", hide_index=True)
+        st.dataframe(users_df.drop(columns=["id"]), width="stretch", hide_index=True)
         st.markdown("#### Enable or disable an account")
-        choices = {
-            f"{u['username']} · {u['role']} · {'Active' if u['active'] else 'Disabled'}": u for u in list_users()}
-        chosen_label = st.selectbox("Account", list(
-            choices.keys()), key="manage_user_choice")
+        choices = {f"{u['username']} · {u['role']} · {'Active' if u['active'] else 'Disabled'}": u for u in list_users()}
+        chosen_label = st.selectbox("Account", list(choices.keys()), key="manage_user_choice")
         chosen = choices[chosen_label]
         if chosen["username"].lower() == current_user["username"].lower():
             st.info("You cannot disable the account currently signed in.")
         else:
-            new_active = st.toggle("Account active", value=bool(
-                chosen["active"]), key=f"user_active_{chosen['id']}")
+            new_active = st.toggle("Account active", value=bool(chosen["active"]), key=f"user_active_{chosen['id']}")
             if st.button("Save account status", key="save_user_status"):
                 set_user_active(chosen["id"], new_active)
                 st.success("Account status updated.")
@@ -1671,41 +1516,32 @@ elif page == "Dashboard":
     with detail_col:
         st.markdown('<div class="dash-panel"><div class="dash-panel-head"><span>SELECTED DEFECT</span><span class="dash-small">LATEST RESULT</span></div>', unsafe_allow_html=True)
         if latest is not None:
-            st.markdown(
-                f'<span class="pill {pill_class(latest["Type"])}">{html.escape(str(latest["Type"]))}</span> <span class="pill {priority_pill(latest["Priority"])}">{html.escape(str(latest["Priority"]))}</span>', unsafe_allow_html=True)
-            st.markdown(
-                f'<div class="panel-label">Location</div><b>{html.escape(str(latest.get("KM", "Unknown")))}</b>', unsafe_allow_html=True)
+            st.markdown(f'<span class="pill {pill_class(latest["Type"])}">{html.escape(str(latest["Type"]))}</span> <span class="pill {priority_pill(latest["Priority"])}">{html.escape(str(latest["Priority"]))}</span>', unsafe_allow_html=True)
+            st.markdown(f'<div class="panel-label">Location</div><b>{html.escape(str(latest.get("KM", "Unknown")))}</b>', unsafe_allow_html=True)
             lat, lon = latest.get("Latitude"), latest.get("Longitude")
             coord_text = "Coordinates unavailable" if lat is None or lon is None else f"{float(lat):.6f}, {float(lon):.6f}"
-            st.markdown(
-                f'<div class="panel-label">GPS coordinates</div><div style="font-size:11px;color:#c2cede">{html.escape(coord_text)}</div>', unsafe_allow_html=True)
-            st.markdown(
-                f'<div class="panel-label">Frame / time</div><div style="font-size:11px;color:#c2cede">{html.escape(str(latest.get("Frame ID", "Unknown")))}<br>{html.escape(str(latest.get("Time", "Unknown")))}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="panel-label">GPS coordinates</div><div style="font-size:11px;color:#c2cede">{html.escape(coord_text)}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="panel-label">Frame / time</div><div style="font-size:11px;color:#c2cede">{html.escape(str(latest.get("Frame ID", "Unknown")))}<br>{html.escape(str(latest.get("Time", "Unknown")))}</div>', unsafe_allow_html=True)
             if latest_image is not None:
-                st.image(latest_image,
-                         caption="Latest processed frame", width="stretch")
+                st.image(latest_image, caption="Latest processed frame", width="stretch")
             if latest["Type"] == "Cracks":
                 st.error("Critical defect candidate — inspector review required")
             elif latest["Priority"] == "HIGH":
                 st.warning("High-priority defect candidate")
             else:
-                st.caption(
-                    "Prediction requires inspection review before maintenance action.")
+                st.caption("Prediction requires inspection review before maintenance action.")
         else:
             st.info("No defect selected yet. Process images to populate this panel.")
         st.markdown('</div>', unsafe_allow_html=True)
         st.markdown('<div class="dash-panel"><div class="dash-panel-head"><span>LIVE CAMERA FEED</span><span class="dash-small">● READY</span></div>', unsafe_allow_html=True)
         if latest_image is not None:
-            st.image(
-                latest_image, caption="Latest available frame · not a continuous feed", width="stretch")
+            st.image(latest_image, caption="Latest available frame · not a continuous feed", width="stretch")
         else:
             st.markdown('<div style="height:105px;display:flex;align-items:center;justify-content:center;border:1px dashed #29435f;border-radius:7px;color:#8195ad;font-size:11px">No camera frame available</div>', unsafe_allow_html=True)
-        st.caption(
-            "Choose Live camera in the sidebar to connect a device or RTSP stream.")
+        st.caption("Choose Live camera in the sidebar to connect a device or RTSP stream.")
         st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="eyebrow">OVERVIEW STATISTICS</div>',
-                unsafe_allow_html=True)
+    st.markdown('<div class="eyebrow">OVERVIEW STATISTICS</div>', unsafe_allow_html=True)
     k1, k2, k3, k4, k5 = st.columns(5, gap="small")
     k1.metric("Inspections", count_all_inspections())
     k2.metric("Defect findings", defect_total)
@@ -1715,43 +1551,33 @@ elif page == "Dashboard":
 
     chart_col, trend_col, recent_col = st.columns([1, 1.25, 1.2], gap="small")
     with chart_col:
-        st.markdown(
-            '<div class="dash-panel"><div class="dash-panel-head">DEFECT DISTRIBUTION</div>', unsafe_allow_html=True)
-        profile = pd.DataFrame(
-            {"Detections": [counts[n] for n in CLASS_LIST]}, index=CLASS_LIST)
+        st.markdown('<div class="dash-panel"><div class="dash-panel-head">DEFECT DISTRIBUTION</div>', unsafe_allow_html=True)
+        profile = pd.DataFrame({"Detections": [counts[n] for n in CLASS_LIST]}, index=CLASS_LIST)
         st.bar_chart(profile, height=185, color="#3b91f5")
         st.markdown('</div>', unsafe_allow_html=True)
     with trend_col:
-        st.markdown(
-            '<div class="dash-panel"><div class="dash-panel-head">DETECTION TREND</div>', unsafe_allow_html=True)
+        st.markdown('<div class="dash-panel"><div class="dash-panel-head">DETECTION TREND</div>', unsafe_allow_html=True)
         if st.session_state.detections:
             trend_df = pd.DataFrame(st.session_state.detections)
             if "Time" in trend_df and "Type" in trend_df:
-                trend_df["Time"] = pd.to_datetime(
-                    trend_df["Time"], errors="coerce")
+                trend_df["Time"] = pd.to_datetime(trend_df["Time"], errors="coerce")
                 trend_df = trend_df.dropna(subset=["Time"]).sort_values("Time")
                 if not trend_df.empty:
-                    trend_pivot = trend_df.groupby(
-                        [pd.Grouper(key="Time", freq="min"), "Type"]).size().unstack(fill_value=0)
+                    trend_pivot = trend_df.groupby([pd.Grouper(key="Time", freq="min"), "Type"]).size().unstack(fill_value=0)
                     st.line_chart(trend_pivot, height=185)
                 else:
-                    st.caption(
-                        "Trend will appear after timestamped inspections are recorded.")
+                    st.caption("Trend will appear after timestamped inspections are recorded.")
             else:
-                st.caption(
-                    "Trend data is not available in the current session.")
+                st.caption("Trend data is not available in the current session.")
         else:
             st.caption("Process images to populate the detection trend.")
         st.markdown('</div>', unsafe_allow_html=True)
     with recent_col:
-        st.markdown(
-            '<div class="dash-panel"><div class="dash-panel-head">RECENT DETECTIONS</div>', unsafe_allow_html=True)
+        st.markdown('<div class="dash-panel"><div class="dash-panel-head">RECENT DETECTIONS</div>', unsafe_allow_html=True)
         if st.session_state.detections:
             recent_df = pd.DataFrame(st.session_state.detections).head(6)
-            cols = [c for c in ["Time", "Frame ID", "Type",
-                                "KM", "Priority"] if c in recent_df.columns]
-            st.dataframe(recent_df[cols], width="stretch",
-                         hide_index=True, height=185)
+            cols = [c for c in ["Time", "Frame ID", "Type", "KM", "Priority"] if c in recent_df.columns]
+            st.dataframe(recent_df[cols], width="stretch", hide_index=True, height=185)
         else:
             st.caption("No inspection records found yet.")
         st.markdown('</div>', unsafe_allow_html=True)
