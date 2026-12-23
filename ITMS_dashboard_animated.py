@@ -423,6 +423,38 @@ def list_users():
         ).fetchall()]
 
 
+def reset_or_create_admin_credentials(username, password):
+    """Reset the existing administrator login, or create one if none exists."""
+    username = username.strip()
+    if len(username) < 3:
+        raise ValueError("Username must contain at least 3 characters.")
+    if len(password) < 12:
+        raise ValueError("Password must contain at least 12 characters.")
+
+    password_hash, salt = hash_password(password)
+    with get_db_connection() as connection:
+        admin = connection.execute(
+            "SELECT id FROM users WHERE role = 'Administrator' ORDER BY id LIMIT 1"
+        ).fetchone()
+
+        if admin:
+            connection.execute(
+                """UPDATE users
+                   SET username = ?, password_hash = ?, salt = ?, active = 1
+                   WHERE id = ?""",
+                (username, password_hash, salt, admin["id"])
+            )
+        else:
+            connection.execute(
+                """INSERT INTO users
+                   (username, password_hash, salt, role, active, created_at)
+                   VALUES (?, ?, ?, 'Administrator', 1, ?)""",
+                (username, password_hash, salt,
+                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            )
+        connection.commit()
+
+
 def set_user_active(user_id, active):
     with get_db_connection() as connection:
         connection.execute(
@@ -505,6 +537,61 @@ def render_auth_gate():
                 "Administrator recovery is locked because ITMS_ADMIN_SETUP_TOKEN is not configured. "
                 "The application owner must add this secret in Streamlit Cloud or set it as an "
                 "environment variable, then reload the app.")
+
+    # Owner-authorised recovery remains available even when an active admin exists.
+    setup_token = configured_admin_setup_token()
+    with st.expander("Forgot username or password? Administrator recovery", expanded=False):
+        if not setup_token:
+            st.warning(
+                "Recovery is not enabled yet. The app owner must add "
+                "ITMS_ADMIN_SETUP_TOKEN in Streamlit Cloud → App → Settings → Secrets."
+            )
+        else:
+            st.caption(
+                "Use the private setup token configured by the app owner. "
+                "This resets the login for the first Administrator account; "
+                "inspection records and other user accounts are not deleted."
+            )
+            with st.form("admin_owner_recovery"):
+                recovery_token = st.text_input(
+                    "Administrator setup token", type="password",
+                    key="owner_recovery_token"
+                )
+                recovery_username = st.text_input(
+                    "New Administrator username", key="owner_recovery_username"
+                )
+                recovery_password = st.text_input(
+                    "New password (minimum 12 characters)", type="password",
+                    key="owner_recovery_password"
+                )
+                recovery_confirm = st.text_input(
+                    "Confirm new password", type="password",
+                    key="owner_recovery_confirm"
+                )
+                recovery_submitted = st.form_submit_button(
+                    "Reset Administrator login", width="stretch"
+                )
+            if recovery_submitted:
+                if not hmac.compare_digest(recovery_token, setup_token):
+                    st.error("Invalid administrator setup token.")
+                elif recovery_password != recovery_confirm:
+                    st.error("Passwords do not match.")
+                else:
+                    try:
+                        reset_or_create_admin_credentials(
+                            recovery_username, recovery_password
+                        )
+                        st.success(
+                            "Administrator login reset. Sign in using the new username and password."
+                        )
+                        st.rerun()
+                    except sqlite3.IntegrityError:
+                        st.error(
+                            "That username is already used by another account. "
+                            "Choose a different username."
+                        )
+                    except Exception as exc:
+                        st.error(f"Could not reset Administrator login: {exc}")
 
     with st.form("itms_login_form"):
         st.markdown("**Sign in to ITMS**")
