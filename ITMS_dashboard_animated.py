@@ -30,8 +30,13 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 # CONFIGURATION
 # ============================================================
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "runs" / "detect" / \
-    "railway_defect_model-2" / "weights" / "best.pt"
+# Streamlit Cloud repository currently stores best.pt in the project root.
+# Keep a fallback to the original local-training folder for local development.
+MODEL_CANDIDATES = [
+    BASE_DIR / "best.pt",
+    BASE_DIR / "runs" / "detect" / "railway_defect_model-2" / "weights" / "best.pt",
+]
+MODEL_PATH = next((path for path in MODEL_CANDIDATES if path.is_file()), MODEL_CANDIDATES[0])
 TRACK_CSV = BASE_DIR / "track_locations.csv"
 DEFAULT_IMAGE_DIR = BASE_DIR / "track_dataset" / "images"
 DB_PATH = BASE_DIR / "itms_inspections.db"
@@ -452,9 +457,10 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 :root { --bg:#07101d; --panel:#0b1726; --panel2:#0e1c2e; --line:#203247; --muted:#8497ad; --text:#e8eef7; --blue:#2e8bff; --green:#42d98b; }
 html, body, [class*="css"] { font-family:'Inter',sans-serif; }
-/* Let Streamlit render its native header and sidebar controls without overrides. */
-/* No custom display, visibility, positioning, z-index, or overflow rules are
-   applied to the header or sidebar toggle. */
+/* Hide Streamlit's own top header/Deploy toolbar so it does not cover the app. */
+header[data-testid="stHeader"], [data-testid="stToolbar"],
+[data-testid="stDecoration"], [data-testid="stStatusWidget"],
+.stDeployButton, #MainMenu { display:none !important; visibility:hidden !important; height:0 !important; }
 [data-testid="stAppViewContainer"] > .main { padding-top:0 !important; }
 [data-testid="stAppViewContainer"] > .main .block-container { padding-top:.55rem !important; }
 .stApp { background:#060d18; color:var(--text); }
@@ -574,8 +580,11 @@ def get_track_info(filename):
 # ============================================================
 @st.cache_resource
 def load_model():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"Model weights not found: {MODEL_PATH}")
+    if not MODEL_PATH.is_file():
+        searched = "\n".join(str(path) for path in MODEL_CANDIDATES)
+        raise FileNotFoundError(
+            "YOLO Model-2 weights were not found. Checked these locations:\n" + searched
+        )
     return YOLO(str(MODEL_PATH))
 
 
