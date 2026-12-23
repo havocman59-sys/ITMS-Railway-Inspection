@@ -452,50 +452,9 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 :root { --bg:#07101d; --panel:#0b1726; --panel2:#0e1c2e; --line:#203247; --muted:#8497ad; --text:#e8eef7; --blue:#2e8bff; --green:#42d98b; }
 html, body, [class*="css"] { font-family:'Inter',sans-serif; }
-/* Keep Streamlit's header available so the collapsed sidebar can be reopened. */
-header[data-testid="stHeader"] {
-    display: flex !important;
-    visibility: visible !important;
-    opacity: 1 !important;
-    height: 3rem !important;
-    min-height: 3rem !important;
-    background: #060d18 !important;
-    position: relative !important;
-    z-index: 999999 !important;
-    pointer-events: auto !important;
-}
-
-/* Sidebar expand/collapse controls (selectors vary between Streamlit versions). */
-[data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapsedControl"] button,
-button[data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapseButton"],
-[data-testid="stSidebarCollapseButton"] button,
-button[data-testid="stSidebarCollapseButton"] {
-    display: flex !important;
-    visibility: visible !important;
-    opacity: 1 !important;
-    pointer-events: auto !important;
-    position: relative !important;
-    z-index: 999999 !important;
-    color: #ffffff !important;
-}
-
-[data-testid="stSidebarCollapsedControl"] svg,
-[data-testid="stSidebarCollapseButton"] svg,
-header[data-testid="stHeader"] button svg {
-    visibility: visible !important;
-    opacity: 1 !important;
-    color: #ffffff !important;
-    fill: #ffffff !important;
-}
-
-/* Hide only non-essential Streamlit chrome; do not hide the header or sidebar toggle. */
-[data-testid="stToolbar"], [data-testid="stDecoration"],
-[data-testid="stStatusWidget"], .stDeployButton, #MainMenu {
-    display: none !important;
-}
-[data-testid="stAppViewContainer"] { overflow: visible !important; }
+/* Let Streamlit render its native header and sidebar controls without overrides. */
+/* No custom display, visibility, positioning, z-index, or overflow rules are
+   applied to the header or sidebar toggle. */
 [data-testid="stAppViewContainer"] > .main { padding-top:0 !important; }
 [data-testid="stAppViewContainer"] > .main .block-container { padding-top:.55rem !important; }
 .stApp { background:#060d18; color:var(--text); }
