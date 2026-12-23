@@ -30,7 +30,8 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 # CONFIGURATION
 # ============================================================
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "best.pt"
+MODEL_PATH = BASE_DIR / "runs" / "detect" / \
+    "railway_defect_model-2" / "weights" / "best.pt"
 TRACK_CSV = BASE_DIR / "track_locations.csv"
 DEFAULT_IMAGE_DIR = BASE_DIR / "track_dataset" / "images"
 DB_PATH = BASE_DIR / "itms_inspections.db"
@@ -367,6 +368,23 @@ def user_count():
         return connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
 
+def administrator_count():
+    with get_db_connection() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'Administrator' AND active = 1"
+        ).fetchone()[0]
+
+
+def configured_admin_setup_token():
+    """Read the one-time bootstrap token from Streamlit secrets or an environment variable."""
+    token = os.environ.get("ITMS_ADMIN_SETUP_TOKEN", "").strip()
+    try:
+        token = str(st.secrets.get("ITMS_ADMIN_SETUP_TOKEN", token)).strip()
+    except Exception:
+        pass
+    return token
+
+
 def authenticate_user(username, password):
     with get_db_connection() as connection:
         row = connection.execute(
@@ -412,34 +430,26 @@ def set_user_active(user_id, active):
         connection.commit()
 
 
-def reset_user_password(username, new_password):
-    """Administrator-assisted password reset; stores only a salted hash."""
-    if len(new_password) < 12:
-        raise ValueError("Password must contain at least 12 characters.")
-    password_hash, salt = hash_password(new_password)
-    with get_db_connection() as connection:
-        cursor = connection.execute(
-            "UPDATE users SET password_hash = ?, salt = ? WHERE username = ? COLLATE NOCASE",
-            (password_hash, salt, username.strip())
-        )
-        connection.commit()
-        if cursor.rowcount == 0:
-            raise ValueError("No account was found with that username.")
-
-
 def render_auth_gate():
     st.markdown('<div class="main-title">Railway Control Centre</div>',
                 unsafe_allow_html=True)
     st.caption("ITMS secure access")
 
-    # First deployment: only the initial administrator can be created publicly.
-    if user_count() == 0:
-        st.info("First-time setup: create the initial Administrator account. Keep these credentials secure.")
+    total_users = user_count()
+    active_admins = administrator_count()
+
+    # Initial bootstrap: only possible before any account has been created.
+    if total_users == 0:
+        st.info(
+            "First-time setup: create the initial Administrator account. "
+            "Use a strong password and store the credentials securely.")
         with st.form("initial_admin_setup"):
             username = st.text_input("Administrator username", key="initial_admin_username")
-            password = st.text_input("Password (minimum 12 characters)", type="password", key="initial_admin_password")
+            password = st.text_input(
+                "Password (minimum 12 characters)", type="password", key="initial_admin_password")
             confirm = st.text_input("Confirm password", type="password", key="initial_admin_confirm")
-            submitted = st.form_submit_button("Create administrator", width="stretch")
+            submitted = st.form_submit_button(
+                "Create administrator", width="stretch")
         if submitted:
             if password != confirm:
                 st.error("Passwords do not match.")
@@ -449,35 +459,66 @@ def render_auth_gate():
                     st.success("Administrator account created. Sign in below.")
                     st.rerun()
                 except sqlite3.IntegrityError:
-                    st.error("That username already exists. Please choose another.")
+                    st.error("That username already exists. Choose another username.")
                 except Exception as exc:
                     st.error(f"Could not create administrator: {exc}")
-        return
 
-    login_tab, create_tab, forgot_tab = st.tabs(["Login", "Create Account", "Forgot Password"])
+    # Recovery/bootstrap for an existing database that has users but no active admin.
+    # Requires a private deployment secret; it is never exposed in the UI.
+    elif active_admins == 0:
+        setup_token = configured_admin_setup_token()
+        st.warning(
+            "No active Administrator account is available. An authorised owner can "
+            "create the first Administrator using the private setup token configured "
+            "in the deployment settings.")
+        if setup_token:
+            with st.form("admin_recovery_setup"):
+                st.markdown("**Administrator account recovery**")
+                recovery_token = st.text_input("Administrator setup token", type="password")
+                username = st.text_input("New Administrator username", key="recovery_admin_username")
+                password = st.text_input(
+                    "New password (minimum 12 characters)", type="password", key="recovery_admin_password")
+                confirm = st.text_input(
+                    "Confirm new password", type="password", key="recovery_admin_confirm")
+                submitted = st.form_submit_button(
+                    "Create Administrator account", width="stretch")
+            if submitted:
+                if not hmac.compare_digest(recovery_token, setup_token):
+                    st.error("Invalid administrator setup token.")
+                elif password != confirm:
+                    st.error("Passwords do not match.")
+                else:
+                    try:
+                        # Re-check inside the submission path before granting the role.
+                        if administrator_count() > 0:
+                            st.error("An active Administrator already exists. Sign in and use User Management.")
+                        else:
+                            create_user(username, password, "Administrator")
+                            st.success("Administrator account created. Sign in below.")
+                            st.rerun()
+                    except sqlite3.IntegrityError:
+                        st.error("That username already exists. Choose another username.")
+                    except Exception as exc:
+                        st.error(f"Could not create Administrator: {exc}")
+        else:
+            st.error(
+                "Administrator recovery is locked because ITMS_ADMIN_SETUP_TOKEN is not configured. "
+                "The application owner must add this secret in Streamlit Cloud or set it as an "
+                "environment variable, then reload the app.")
 
-    with login_tab:
-        with st.form("itms_login_form"):
-            username = st.text_input("Username", key="login_username")
-            password = st.text_input("Password", type="password", key="login_password")
-            submitted = st.form_submit_button("Sign in", width="stretch")
-        if submitted:
-            user = authenticate_user(username, password)
-            if user:
-                st.session_state["itms_user"] = user
-                st.rerun()
-            else:
-                st.error("Invalid username/password or account disabled.")
-
-    with create_tab:
-        st.markdown("#### Request an ITMS account")
-        st.info("For security, new accounts are created by an Administrator. Please contact your project/system administrator and provide your name and required role.")
-        st.caption("After the administrator creates your account, return to the Login tab and sign in.")
-
-    with forgot_tab:
-        st.markdown("#### Forgot your password?")
-        st.info("Password recovery is administrator-assisted. Contact your ITMS Administrator to verify your identity and reset your password. No password or recovery code is sent by this demo application.")
-        st.caption("After the administrator resets it, sign in using your new password.")
+    with st.form("itms_login_form"):
+        st.markdown("**Sign in to ITMS**")
+        username = st.text_input("Username", key="login_username")
+        password = st.text_input(
+            "Password", type="password", key="login_password")
+        submitted = st.form_submit_button("Sign in", width="stretch")
+    if submitted:
+        user = authenticate_user(username, password)
+        if user:
+            st.session_state["itms_user"] = user
+            st.rerun()
+        else:
+            st.error("Invalid username/password or account disabled.")
 
 
 # ============================================================
@@ -614,7 +655,6 @@ def load_model():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(f"Model weights not found: {MODEL_PATH}")
     return YOLO(str(MODEL_PATH))
-
 
 try:
     model = load_model()
@@ -1506,25 +1546,6 @@ if page == "User Management":
                 set_user_active(chosen["id"], new_active)
                 st.success("Account status updated.")
                 st.rerun()
-
-        st.markdown("#### Administrator password reset")
-        with st.form("admin_password_reset_form"):
-            reset_password = st.text_input(
-                "New password (minimum 12 characters)", type="password",
-                key="admin_reset_password")
-            reset_confirm = st.text_input(
-                "Confirm new password", type="password",
-                key="admin_reset_confirm")
-            reset_submitted = st.form_submit_button("Reset selected user's password")
-        if reset_submitted:
-            if reset_password != reset_confirm:
-                st.error("Passwords do not match.")
-            else:
-                try:
-                    reset_user_password(chosen["username"], reset_password)
-                    st.success(f"Password reset successfully for {chosen['username']}.")
-                except Exception as exc:
-                    st.error(str(exc))
 
 # ============================================================
 # PAGE 1 — OVERVIEW
