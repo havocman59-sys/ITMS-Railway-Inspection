@@ -616,10 +616,27 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 :root { --bg:#07101d; --panel:#0b1726; --panel2:#0e1c2e; --line:#203247; --muted:#8497ad; --text:#e8eef7; --blue:#2e8bff; --green:#42d98b; }
 html, body, [class*="css"] { font-family:'Inter',sans-serif; }
-/* Hide Streamlit's own top header/Deploy toolbar so it does not cover the app. */
-header[data-testid="stHeader"], [data-testid="stToolbar"],
-[data-testid="stDecoration"], [data-testid="stStatusWidget"],
-.stDeployButton, #MainMenu { display:none !important; visibility:hidden !important; height:0 !important; }
+/* Keep Streamlit's header available so the sidebar can always be reopened.
+   Hide only the unrelated toolbar/deploy decorations. */
+header[data-testid="stHeader"] {
+    display:flex !important;
+    visibility:visible !important;
+    height:2.8rem !important;
+    background:#060d18 !important;
+    z-index:1000 !important;
+}
+header[data-testid="stHeader"] button,
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="stSidebarCollapseButton"] {
+    display:flex !important;
+    visibility:visible !important;
+    opacity:1 !important;
+    pointer-events:auto !important;
+}
+[data-testid="stToolbar"], [data-testid="stDecoration"],
+[data-testid="stStatusWidget"], .stDeployButton, #MainMenu {
+    display:none !important;
+}
 [data-testid="stAppViewContainer"] > .main { padding-top:0 !important; }
 [data-testid="stAppViewContainer"] > .main .block-container { padding-top:.55rem !important; }
 .stApp { background:#060d18; color:var(--text); }
